@@ -11,6 +11,7 @@ class _RaisingTransport:
         self.value = value
 
     def get(self, url, *args, **kwargs):
+        self.url = url
         if self.exception is not None:
             raise self.exception
         return self.value
@@ -90,3 +91,32 @@ def test_publication_not_found_exported_from_package():
 
     assert pbn_client.PublicationNotFound is PublicationNotFound
     assert "PublicationNotFound" in pbn_client.__all__
+
+
+def test_get_publication_by_doi_url_without_trailing_slash():
+    """PBN odpowiada 404 na ``/doi/?doi=`` (2026-12)."""
+    client = _client(value={"mongoId": "x"})
+
+    assert client.get_publication_by_doi("10.1/a b") == {"mongoId": "x"}
+    assert client.transport.url == "/api/v1/publications/doi?doi=10.1%2Fa%20b"
+
+
+def test_get_publication_by_doi_raises_publication_not_found_on_422_marker():
+    content = (
+        '{"code":422,"message":"Publication with DOI 10.1/x was not exists!",'
+        '"description":"Publication with DOI 10.1/x was not exists!"}'
+    )
+    client = _client(exception=HttpException(422, "/u", content))
+
+    with pytest.raises(PublicationNotFound):
+        client.get_publication_by_doi("10.1/x")
+
+
+@pytest.mark.parametrize("status,content", [(404, "Not Found"), (422, "inny błąd")])
+def test_get_publication_by_doi_other_errors_stay_plain(status, content):
+    client = _client(exception=HttpException(status, "/u", content))
+
+    with pytest.raises(HttpException) as exc_info:
+        client.get_publication_by_doi("10.1/x")
+
+    assert not isinstance(exc_info.value, PublicationNotFound)

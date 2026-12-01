@@ -13,9 +13,23 @@ PUBLICATION_NOT_EXISTS_MARKER = "was not exists!"
 class PublicationsMixin:
     """Mixin providing publication-related API methods."""
 
+    def _get_publication(self, url):
+        """GET publikacji; brak pracy w PBN (422 ze znacznikiem) →
+        ``PublicationNotFound``. Zwykłe 404 to błąd adresu, nie brak pracy."""
+        try:
+            return self.transport.get(url)
+        except HttpException as e:
+            content = e.content
+            if isinstance(content, bytes):
+                content = content.decode("utf-8", errors="replace")
+            if e.status_code == 422 and PUBLICATION_NOT_EXISTS_MARKER in str(content):
+                raise PublicationNotFound(e.status_code, e.url, e.content) from e
+            raise
+
     def get_publication_by_doi(self, doi):
-        return self.transport.get(
-            f"/api/v1/publications/doi/?doi={quote(doi, safe='')}",
+        # Bez ukośnika przed "?": PBN odpowiada na ``/doi/?doi=`` kodem 404.
+        return self._get_publication(
+            f"/api/v1/publications/doi?doi={quote(doi, safe='')}"
         )
 
     def get_publication_by_doi_page(self, doi):
@@ -25,15 +39,7 @@ class PublicationsMixin:
         )
 
     def get_publication_by_id(self, id):
-        try:
-            return self.transport.get(PBN_GET_PUBLICATION_BY_ID_URL.format(id=id))
-        except HttpException as e:
-            content = e.content
-            if isinstance(content, bytes):
-                content = content.decode("utf-8", errors="replace")
-            if e.status_code == 422 and PUBLICATION_NOT_EXISTS_MARKER in str(content):
-                raise PublicationNotFound(e.status_code, e.url, e.content) from e
-            raise
+        return self._get_publication(PBN_GET_PUBLICATION_BY_ID_URL.format(id=id))
 
     def get_publication_metadata(self, id):
         return self.transport.get(f"/api/v1/publications/id/{id}/metadata")
