@@ -144,3 +144,43 @@ def test_post_publication_data_without_statements_raises_on_ambiguous_list():
     client = _FakeClient([{"id": "a"}, {"id": "b"}])
     with pytest.raises(Exception, match="różna od jednego"):
         client._post_publication_data({}, bez_oswiadczen=True)
+
+
+# ------------------- konwersja do endpointu repozytorium -------------------
+
+
+def test_convert_no_statements_mode_monograph_na_mode():
+    """``modeMonograph`` (monografie, rozdziały) -> ``openAccess.mode``.
+
+    Endpoint ``/v1/repositorium/publications`` zna tylko ``mode``;
+    pozostawione ``modeMonograph`` dawało w PBN 400 z pustą treścią.
+    """
+    js = {
+        "type": "EDITED_BOOK",
+        "openAccess": {
+            "license": "CC_BY_NC_ND",
+            "modeMonograph": "PUBLISHER_WEBSITE",
+            "textVersion": "FINAL_PUBLISHED",
+            "releaseDateMode": "AT_PUBLICATION",
+        },
+    }
+    out = StatementsMixin().convert_json_with_statements_to_no_statements(js)
+    assert out["openAccess"] == {
+        "license": "CC_BY_NC_ND",
+        "mode": "PUBLISHER_WEBSITE",
+        "textVersion": "FINAL_PUBLISHED",
+        "releaseDateMode": "AT_PUBLICATION",
+    }
+
+
+def test_convert_no_statements_mode_article_na_mode():
+    js = {"openAccess": {"modeArticle": "OPEN_JOURNAL"}}
+    out = StatementsMixin().convert_json_with_statements_to_no_statements(js)
+    assert out["openAccess"] == {"mode": "OPEN_JOURNAL"}
+
+
+def test_convert_no_statements_bez_openaccess():
+    out = StatementsMixin().convert_json_with_statements_to_no_statements(
+        {"title": "X"}
+    )
+    assert "openAccess" not in out

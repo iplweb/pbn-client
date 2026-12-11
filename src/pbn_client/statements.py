@@ -104,8 +104,12 @@ class StatementsMixin:
         # PBN zmienił nazwę mniswId na ministryId
         json = rename_dict_key(json, "mniswId", "ministryId")
 
-        # OpenAccess modeArticle -> mode
+        # OpenAccess: endpoint repozytorium zna tylko ``mode`` (OpenAccessDTO).
+        # ``modeArticle`` (artykuły) i ``modeMonograph`` (monografie,
+        # rozdziały) -> ``mode``. Pozostawione ``modeMonograph`` dawało
+        # w PBN 400 z pustą treścią odpowiedzi.
         json = rename_dict_key(json, "modeArticle", "mode")
+        json = rename_dict_key(json, "modeMonograph", "mode")
 
         # OpenAccess releaseDateYear "2022" -> 2022 (int)
         # Jeśli konwersja na int zawiedzie — zachowujemy oryginalną wartość
