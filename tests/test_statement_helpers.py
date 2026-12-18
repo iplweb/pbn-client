@@ -184,3 +184,42 @@ def test_convert_no_statements_bez_openaccess():
         {"title": "X"}
     )
     assert "openAccess" not in out
+
+
+def test_convert_no_statements_przenosi_language_data_do_root():
+    """Słowa kluczowe nie mogą ginąć przy wysyłce bez oświadczeń.
+
+    Endpoint repozytorium przyjmuje ``abstracts``, ``keywords`` i
+    ``otherTitles`` w root, nie w ``languageData``.
+    """
+    keywords = [{"lang": "eng", "keywords": ["older adults", "public health"]}]
+    abstracts = [{"lang": "eng", "text": "Background..."}]
+    other_titles = [{"lang": "pol", "title": "Tytuł"}]
+    js = {
+        "title": "X",
+        "languageData": {
+            "keywords": keywords,
+            "abstracts": abstracts,
+            "otherTitles": other_titles,
+        },
+    }
+    out = StatementsMixin().convert_json_with_statements_to_no_statements(js)
+    assert "languageData" not in out
+    assert out["keywords"] == keywords
+    assert out["abstracts"] == abstracts
+    assert out["otherTitles"] == other_titles
+
+
+def test_convert_no_statements_same_slowa_kluczowe():
+    keywords = [{"lang": "eng", "keywords": ["public health"]}]
+    out = StatementsMixin().convert_json_with_statements_to_no_statements(
+        {"languageData": {"keywords": keywords}}
+    )
+    assert out == {"keywords": keywords}
+
+
+def test_convert_no_statements_puste_language_data():
+    out = StatementsMixin().convert_json_with_statements_to_no_statements(
+        {"title": "X", "languageData": {"abstracts": [], "keywords": []}}
+    )
+    assert out == {"title": "X"}
