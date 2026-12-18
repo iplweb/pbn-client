@@ -93,10 +93,16 @@ class StatementsMixin:
         for elem in json.get("editors", []):
             elem["firstName"] = elem.pop("givenNames")
 
-        # PBN życzy abstrakty w root
-        abstracts = json.pop("languageData", {}).get("abstracts", [])
-        if abstracts:
-            json["abstracts"] = abstracts
+        # Endpoint repozytorium nie zna ``languageData`` — streszczenia,
+        # słowa kluczowe i tytuły w innych językach przyjmuje w root
+        # (``ImportPublicationRequestDTO``: ``abstracts``, ``keywords``,
+        # ``otherTitles``; ten sam kształt elementów). Wcześniej
+        # przenosiliśmy tylko streszczenia, a słowa kluczowe ginęły.
+        language_data = json.pop("languageData", None) or {}
+        for key in ("abstracts", "keywords", "otherTitles"):
+            value = language_data.get(key)
+            if value:
+                json[key] = value
 
         # PBN nie życzy opłat
         json.pop("fee", None)
