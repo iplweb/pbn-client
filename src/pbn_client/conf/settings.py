@@ -15,6 +15,16 @@ from pbn_client.const import DEFAULT_BASE_URL
 Timeout = float | tuple[float, float]
 DEFAULT_HTTP_TIMEOUT: Timeout = (30.0, 120.0)
 
+#: Największa dopuszczalna odpowiedź PBN (bajty PO rozpakowaniu gzip/deflate).
+DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024 * 1024
+
+#: Całkowity limit czasu jednego wywołania (sekundy): łącznie z ponowieniami
+#: i z czytaniem body. ``timeout`` ogranicza tylko bezczynność gniazda.
+DEFAULT_REQUEST_DEADLINE = 600.0
+
+#: Ile razy GET ponawia błąd połączenia/SSL (w granicach ``deadline``).
+DEFAULT_MAX_RETRIES = 15
+
 
 def parse_timeout(
     raw: str | float | Sequence[float] | None,
@@ -38,9 +48,23 @@ def parse_timeout(
     return default
 
 
+def _env_number(name, default, kind):
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return kind(raw)
+
+
 PBN_CLIENT_DEFAULT_BASE_URL = DEFAULT_BASE_URL
 PBN_CLIENT_APP_ID = os.getenv("PBN_CLIENT_APP_ID")
 PBN_CLIENT_APP_TOKEN = os.getenv("PBN_CLIENT_APP_TOKEN")
 PBN_CLIENT_BASE_URL = os.getenv("PBN_CLIENT_BASE_URL", DEFAULT_BASE_URL)
 PBN_CLIENT_USER_TOKEN = os.getenv("PBN_CLIENT_USER_TOKEN")
 PBN_CLIENT_HTTP_TIMEOUT = parse_timeout(os.getenv("PBN_CLIENT_HTTP_TIMEOUT"))
+PBN_CLIENT_MAX_RESPONSE_BYTES = _env_number(
+    "PBN_CLIENT_MAX_RESPONSE_BYTES", DEFAULT_MAX_RESPONSE_BYTES, int
+)
+PBN_CLIENT_REQUEST_DEADLINE = _env_number(
+    "PBN_CLIENT_REQUEST_DEADLINE", DEFAULT_REQUEST_DEADLINE, float
+)
+PBN_CLIENT_MAX_RETRIES = _env_number("PBN_CLIENT_MAX_RETRIES", DEFAULT_MAX_RETRIES, int)

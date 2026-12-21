@@ -2,19 +2,24 @@
 
 import json
 
+import requests
+
 __all__ = [
     "AccessDeniedException",
     "AuthenticationConfigurationError",
     "AuthenticationResponseError",
     "CannotDeleteStatementsException",
     "CannotUploadPublicationFee",
+    "DeadlineExceededException",
     "HttpException",
     "NeedsPBNAuthorisationException",
     "PBNValidationError",
     "PraceSerwisoweException",
     "PublicationDoesNotExistInInstitutionProfile",
     "PublicationNotFound",
+    "RedirectNotAllowedException",
     "ResourceLockedException",
+    "ResponseTooLargeException",
     "SciencistDoesNotExist",
     "ScientistDoesNotExist",
     "StatementsResendFailedException",
@@ -44,6 +49,24 @@ class HttpException(Exception):
 
 class ResourceLockedException(HttpException):
     pass
+
+
+class RedirectNotAllowedException(HttpException):
+    """PBN odpowiedział przekierowaniem (3xx).
+
+    Klient nie podąża za przekierowaniami: niesie w nagłówkach token
+    aplikacji i token użytkownika, a ``requests`` przy zmianie hosta zdejmuje
+    tylko ``Authorization`` — tokeny poszłyby do obcego serwera (albo
+    otwartym tekstem przy przekierowaniu na ``http://``).
+    """
+
+
+class ResponseTooLargeException(requests.exceptions.RequestException):
+    """Odpowiedź PBN przekroczyła limit rozmiaru (liczony po rozpakowaniu)."""
+
+
+class DeadlineExceededException(requests.exceptions.Timeout):
+    """Wywołanie PBN przekroczyło całkowity limit czasu (``deadline``)."""
 
 
 class PublicationNotFound(HttpException):

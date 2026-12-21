@@ -43,6 +43,41 @@ helpers also understand `PBN_CLIENT_APP_ID`, `PBN_CLIENT_APP_TOKEN`,
 `PBN_CLIENT_HTTP_TIMEOUT`. A timeout may be a single number or a
 `connect,read` pair.
 
+## Network safety
+
+The transport treats the server as untrusted input:
+
+- Redirects are never followed. A 3xx response raises
+  `RedirectNotAllowedException`, so `X-App-Token` and `X-User-Token` cannot
+  leak to another host or over plain `http://` (`requests` strips only the
+  `Authorization` header when the host changes).
+- Response bodies are read as a stream and limited by `max_response_bytes`
+  (default 256 MiB, counted after gzip/deflate decompression). A larger body
+  raises `ResponseTooLargeException`.
+- `timeout` limits only socket inactivity. `deadline` (default 600 s) limits
+  the whole call, including GET retries and reading the body. It raises
+  `DeadlineExceededException`, a subclass of `requests.Timeout`.
+- GET retries connection and SSL errors up to `max_retries` times (default
+  15), within the deadline.
+- The user token that PBN echoes in 403 messages is masked in every
+  exception and log line.
+
+```python
+transport = RequestsTransport(
+    "application-id",
+    "application-token",
+    "https://pbn-micro-alpha.opi.org.pl",
+    user_token="user-token",
+    timeout=(10, 30),
+    deadline=60,          # interactive web request: fail fast
+    max_retries=2,
+    max_response_bytes=64 * 1024 * 1024,
+)
+```
+
+Environment defaults: `PBN_CLIENT_REQUEST_DEADLINE`,
+`PBN_CLIENT_MAX_RETRIES`, `PBN_CLIENT_MAX_RESPONSE_BYTES`.
+
 ## Error reporting
 
 The standalone default reporter is a no-op. An application can inject any

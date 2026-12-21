@@ -2,8 +2,9 @@
 
 from urllib.parse import parse_qs, urlparse
 
-import requests
+import requests  # noqa: F401 — punkt podmiany w testach (requests.post)
 
+from pbn_client import net
 from pbn_client.conf import settings as pbn_settings
 from pbn_client.exceptions import (
     AuthenticationConfigurationError,
@@ -39,8 +40,13 @@ class OAuthMixin:
         }
         body = {"oneTimeToken": one_time_token}
         url = f"{base_url}/auth/pbn/api/user/token"
-        response = requests.post(
-            url=url,
+        # Bez przekierowań i z limitami (``pbn_client.net``): w nagłówkach
+        # idzie token aplikacji, a w body jednorazowy kod OTT.
+        response = net.send(
+            "post",
+            url,
+            deadline=net.deadline_from_now(pbn_settings.PBN_CLIENT_REQUEST_DEADLINE),
+            max_bytes=pbn_settings.PBN_CLIENT_MAX_RESPONSE_BYTES,
             json=body,
             headers=headers,
             timeout=(
@@ -49,6 +55,12 @@ class OAuthMixin:
                 else pbn_settings.parse_timeout(timeout)
             ),
         )
+        if net.is_redirect(response):
+            raise AuthenticationResponseError(
+                f"PBN odpowiedział przekierowaniem HTTP {response.status_code} "
+                "przy wymianie kodu jednorazowego na token; klient PBN nie "
+                "podąża za przekierowaniami."
+            )
         try:
             response.json()
         except ValueError as e:
@@ -59,7 +71,7 @@ class OAuthMixin:
                     "konfiguracji aplikacji. "
                 ) from e
 
-            raise AuthenticationResponseError(response.content) from e
+            raise AuthenticationResponseError(response.content[:4000]) from e
 
         return response.json().get("X-User-Token")
 

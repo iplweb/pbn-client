@@ -4,9 +4,10 @@ import logging
 import random
 import time
 import warnings
+from functools import partial
 from urllib.parse import quote
 
-import requests
+import requests  # noqa: F401 — punkt podmiany w testach (requests.get/post)
 from requests import ConnectionError
 from requests.exceptions import JSONDecodeError as RequestsJSONDecodeError
 from requests.exceptions import SSLError
@@ -20,13 +21,18 @@ from pbn_client.exceptions import (
     NeedsPBNAuthorisationException,
     PBNValidationError,
     PraceSerwisoweException,
+    RedirectNotAllowedException,
     ResourceLockedException,
 )
 
+from . import net
 from .auth import OAuthMixin
 from .pagination import PageableResource
 from .reporting import ErrorReporter, default_reporter
 from .utils import mask_user_token_in_text, smart_content
+
+#: Ile znaków ``Location`` pokazujemy w wyjątku o przekierowaniu.
+_MAX_LOCATION_IN_MESSAGE = 200
 
 # Backwards-compatible patch point for applications/tests that used
 # ``pbn_client.transport.rollbar``. It is a package-owned reporter proxy and
@@ -75,6 +81,9 @@ class PBNClientTransport:
         *,
         timeout=None,
         reporter: ErrorReporter | None = None,
+        max_response_bytes=None,
+        deadline=None,
+        max_retries=None,
     ):
         self.app_id = app_id
         self.app_token = app_token
@@ -90,6 +99,22 @@ class PBNClientTransport:
             else pbn_settings.parse_timeout(timeout)
         )
         self.reporter = default_reporter if reporter is None else reporter
+        # Limity odporności na zepsuty/wrogi serwer (zob. ``pbn_client.net``).
+        self.max_response_bytes = (
+            pbn_settings.PBN_CLIENT_MAX_RESPONSE_BYTES
+            if max_response_bytes is None
+            else int(max_response_bytes)
+        )
+        self.deadline = (
+            pbn_settings.PBN_CLIENT_REQUEST_DEADLINE
+            if deadline is None
+            else float(deadline)
+        )
+        self.max_retries = (
+            pbn_settings.PBN_CLIENT_MAX_RETRIES
+            if max_retries is None
+            else int(max_retries)
+        )
 
 
 class RequestsTransport(OAuthMixin, PBNClientTransport):
@@ -104,31 +129,84 @@ class RequestsTransport(OAuthMixin, PBNClientTransport):
             sent_headers.update(headers)
         return sent_headers
 
-    def _make_get_request_with_retry(self, url, headers, max_retries=15):
-        """Make GET request with retry on SSL/Connection errors."""
+    def _send(self, method, url, *, deadline=None, **kwargs):
+        """Jedno zapytanie bez przekierowań, z limitem rozmiaru i czasu."""
+        if deadline is None:
+            deadline = net.deadline_from_now(self.deadline)
+        return net.send(
+            method,
+            url,
+            deadline=deadline,
+            max_bytes=self.max_response_bytes,
+            **kwargs,
+        )
+
+    def _make_get_request_with_retry(self, url, headers, max_retries=None):
+        """GET z ponowieniem błędów SSL/połączenia.
+
+        Liczba prób (``max_retries``) i łączny czas (``deadline`` transportu)
+        są ograniczone — przy niedostępnym PBN wywołanie nie trwa dłużej niż
+        ``deadline``, nawet gdy prób zostało więcej.
+        """
+        if max_retries is None:
+            max_retries = self.max_retries
+        max_retries = max(1, max_retries)
+        deadline = net.deadline_from_now(self.deadline)
         retries = 0
-        while retries < max_retries:
+        while True:
             try:
-                return requests.get(
+                return self._send(
+                    "get",
                     self.base_url + url,
+                    deadline=deadline,
                     headers=headers,
                     timeout=self.timeout,
                 )
-            except (SSLError, ConnectionError) as e:
+            except (SSLError, ConnectionError):
                 retries += 1
-                time.sleep(random.randint(1, 5))
-                if retries >= max_retries:
-                    raise e
+                pause = random.randint(1, 5)
+                if retries >= max_retries or net.remaining(deadline) <= pause:
+                    raise
+                time.sleep(pause)
+
+    def _raise_if_redirect(self, ret, url):
+        """3xx z PBN to błąd — nie podążamy za przekierowaniem (tokeny)."""
+        if not net.is_redirect(ret):
+            return
+        location = str(ret.headers.get("Location", ""))[:_MAX_LOCATION_IN_MESSAGE]
+        raise RedirectNotAllowedException(
+            ret.status_code,
+            url,
+            f"PBN odpowiedział przekierowaniem HTTP {ret.status_code} "
+            f"(Location: {location!r}). Klient PBN nie podąża za "
+            "przekierowaniami, żeby nie wysłać tokenów pod inny adres.",
+        )
+
+    @staticmethod
+    def _json_or_none(ret):
+        try:
+            return ret.json()
+        except (RequestsJSONDecodeError, JSONDecodeError, ValueError):
+            return None
 
     def _handle_403_response(self, ret, url, headers, fail_on_auth_missing):
         """Handle 403 response, attempting reauthorization if needed."""
         self._raise_if_needs_pbn_auth_text(ret, url)
 
-        if fail_on_auth_missing:
-            raise AccessDeniedException(url, smart_content(ret.content))
+        ret_json = self._json_or_none(ret)
+        if isinstance(ret_json, dict):
+            # Ta sama odpowiedź „podaj poprawny token” co w POST, tylko jako
+            # JSON — wcześniej w GET dawała mylące AccessDeniedException.
+            self._raise_if_needs_pbn_auth_json(ret_json, ret, url)
 
-        if ret.json()["message"] in ["Access Denied", "Forbidden"]:
-            raise AccessDeniedException(url, smart_content(ret.content))
+        if fail_on_auth_missing:
+            raise AccessDeniedException(url, self._403_content(ret))
+
+        if not isinstance(ret_json, dict):
+            raise HttpException(ret.status_code, url, self._403_content(ret))
+
+        if ret_json.get("message") in ["Access Denied", "Forbidden"]:
+            raise AccessDeniedException(url, self._403_content(ret))
 
         if hasattr(self, "authorize"):
             auth_result = self.authorize(self.base_url, self.app_id, self.app_token)
@@ -150,6 +228,7 @@ class RequestsTransport(OAuthMixin, PBNClientTransport):
     def get(self, url, headers=None, fail_on_auth_missing=False):
         sent_headers = self._build_headers(headers)
         ret = self._make_get_request_with_retry(url, sent_headers)
+        self._raise_if_redirect(ret, url)
 
         if ret.status_code == 403:
             result = self._handle_403_response(ret, url, headers, fail_on_auth_missing)
@@ -181,8 +260,12 @@ class RequestsTransport(OAuthMixin, PBNClientTransport):
         return sent_headers
 
     def _get_request_method(self, delete):
-        """Get appropriate HTTP method."""
-        return requests.delete if delete else requests.post
+        """Funkcja wysyłająca POST/DELETE: ``f(url, headers=, json=, timeout=)``.
+
+        Aplikacje mogą ją podmienić (np. na własny bezpieczny klient HTTP);
+        domyślna idzie przez :meth:`_send` — bez przekierowań, z limitami.
+        """
+        return partial(self._send, "delete" if delete else "post")
 
     @staticmethod
     def _403_content(ret):
@@ -216,19 +299,29 @@ class RequestsTransport(OAuthMixin, PBNClientTransport):
                 + self._403_content(ret),
             ) from e
 
-    def _handle_403_access_denied(self, ret_json, ret, url):
-        """Handle 403 Access Denied responses."""
+    def _raise_if_needs_pbn_auth_json(self, ret_json, ret, url):
+        """403 JSON ``Forbidden`` z opisem o nieważnym tokenie użytkownika."""
         from pbn_client.const import NEEDS_PBN_AUTH_MSG
 
-        if ret_json.get("message") == "Access Denied":
-            raise AccessDeniedException(url, smart_content(ret.content))
-
-        if ret_json.get("message") == "Forbidden" and ret_json.get(
-            "description", ""
-        ).startswith(NEEDS_PBN_AUTH_MSG):
+        description = ret_json.get("description", "")
+        if (
+            ret_json.get("message") == "Forbidden"
+            and isinstance(description, str)
+            and description.startswith(NEEDS_PBN_AUTH_MSG)
+        ):
             raise NeedsPBNAuthorisationException(
                 ret.status_code, url, self._403_content(ret)
             )
+
+    def _handle_403_access_denied(self, ret_json, ret, url):
+        """Handle 403 Access Denied responses."""
+        if not isinstance(ret_json, dict):
+            raise HttpException(ret.status_code, url, self._403_content(ret))
+
+        if ret_json.get("message") == "Access Denied":
+            raise AccessDeniedException(url, self._403_content(ret))
+
+        self._raise_if_needs_pbn_auth_json(ret_json, ret, url)
 
         if hasattr(self, "authorize"):
             self.authorize(self.base_url, self.app_id, self.app_token)
@@ -273,7 +366,7 @@ class RequestsTransport(OAuthMixin, PBNClientTransport):
                 url,
                 redacted_headers,
                 len(ret.content),
-                ret.content[:4000],
+                smart_content(ret.content)[:4000],
             )
             self.reporter.report_message(
                 f"PBN {ret.status_code} on {url}",
@@ -301,6 +394,7 @@ class RequestsTransport(OAuthMixin, PBNClientTransport):
             json=body,
             timeout=self.timeout,
         )
+        self._raise_if_redirect(ret, url)
 
         if ret.status_code == 403:
             ret_json = self._parse_403_response(ret, url)
