@@ -49,8 +49,7 @@ def test_post_403_nieprawidlowy_token(monkeypatch, body):
 
 
 def test_get_403_nieprawidlowy_token_tekstem(monkeypatch):
-    # Wariant JSON dla GET mapuje się (jak dotąd) na AccessDeniedException;
-    # tekstowy wywracał się na ``ret.json()``.
+    # Wariant tekstowy wywracał się na ``ret.json()``.
     monkeypatch.setattr(
         "pbn_client.transport.requests.get",
         lambda *a, **kw: _FakeResp(403, TEKST_403),
@@ -94,3 +93,62 @@ def test_403_nieznany_tekst_nie_ujawnia_tokenu():
     with pytest.raises(HttpException) as ei:
         _transport()._parse_403_response(ret, "/x")
     assert TOKEN not in str(ei.value)
+
+
+def test_get_403_json_prosi_o_autoryzacje(monkeypatch):
+    # JSON-owa odpowiedź „podaj poprawny token” w GET dawała mylące
+    # AccessDeniedException („brak uprawnień”) zamiast prośby o logowanie.
+    monkeypatch.setattr(
+        "pbn_client.transport.requests.get",
+        lambda *a, **kw: _FakeResp(403, JSON_403),
+    )
+    with pytest.raises(NeedsPBNAuthorisationException):
+        _transport().get("/api/v1/publications/id/x")
+
+
+TEKST_Z_TOKENEM_INNY = "Podany token użytkownika " + TOKEN + " jest nieważny"
+
+
+@pytest.mark.parametrize("method", ["get", "post"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"message": "Forbidden", "description": TEKST_Z_TOKENEM_INNY},
+        {"message": "Access Denied", "description": TEKST_Z_TOKENEM_INNY},
+        [TEKST_Z_TOKENEM_INNY],
+    ],
+)
+@pytest.mark.parametrize("ensure_ascii", [True, False])
+def test_kazda_sciezka_403_maskuje_token(monkeypatch, method, payload, ensure_ascii):
+    body = json.dumps(payload, ensure_ascii=ensure_ascii)
+    monkeypatch.setattr(
+        f"pbn_client.transport.requests.{method}",
+        lambda *a, **kw: _FakeResp(403, body),
+    )
+    transport = _transport()
+    # Bez interaktywnej autoryzacji (domyślna czeka na stdin).
+    transport.authorize = lambda *a: True
+    with pytest.raises(Exception) as ei:
+        if method == "get":
+            transport.get("/api/v1/x")
+        else:
+            transport.post("/api/v1/x", body={})
+    assert TOKEN not in str(ei.value)
+    assert TOKEN not in str(getattr(ei.value, "content", ""))
+
+
+def test_log_bledu_maskuje_token(monkeypatch, caplog):
+    from pbn_client.exceptions import HttpException
+
+    body = json.dumps({"message": "Forbidden", "description": TEKST_Z_TOKENEM_INNY})
+    monkeypatch.setattr(
+        "pbn_client.transport.requests.post",
+        lambda *a, **kw: _FakeResp(403, body),
+    )
+    transport = _transport()
+    transport.authorize = lambda *a: True
+    with caplog.at_level("ERROR", logger="pbn_client.transport"):
+        with pytest.raises(HttpException):
+            transport.post("/api/v1/x", body={})
+    assert caplog.records
+    assert TOKEN not in caplog.text
