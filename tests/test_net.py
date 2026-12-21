@@ -268,3 +268,13 @@ def test_timeout_przyciety_do_pozostalego_czasu():
     assert net.clip_timeout((2, 7), 10) == (2.0, 7.0)
     assert net.clip_timeout(30, 4) == 4
     assert net.clip_timeout(None, 4) == 4
+
+
+def test_odpowiedz_z_gotowym_body_sprawdza_tylko_rozmiar():
+    response = requests.Response()
+    response.status_code = 200
+    response._content = b'{"a": 1}'
+    deadline = net.deadline_from_now(5)
+    assert net.read_body(response, deadline=deadline, max_bytes=100) == b'{"a": 1}'
+    with pytest.raises(ResponseTooLargeException):
+        net.read_body(response, deadline=deadline, max_bytes=3)

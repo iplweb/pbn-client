@@ -94,6 +94,17 @@ def read_body(response, *, deadline, max_bytes):
     """
     _check_declared_size(response, max_bytes)
 
+    if getattr(response, "raw", True) is None and isinstance(
+        getattr(response, "_content", None), bytes
+    ):
+        # Odpowiedź z już wczytanym body (zbudowana przez adapter lub
+        # w testach) — sprawdzamy tylko rozmiar.
+        if len(response._content) > max_bytes:
+            raise ResponseTooLargeException(
+                f"Odpowiedź PBN jest za duża (ponad {max_bytes} B)."
+            )
+        return response._content
+
     sock = _response_socket(response)
     timer = None
     if sock is not None:
